@@ -33,7 +33,7 @@ stage="$work/ak3"; mkdir -p "$stage"
 
 # AK3 upstream, trimmed to what a repack-only zip uses.
 curl -sfL "$AK3_URL" | tar -xz -C "$stage" --strip-components=1
-rm -rf "$stage/.github" "$stage/README.md" "$stage/modules" "$stage/patch" "$stage/ramdisk"
+rm -rf "$stage/.github" "$stage/README.md" "$stage/patch" "$stage/ramdisk"
 
 # From the Magisk apk: arm64 busybox + magiskboot for the zip, x86_64 magiskboot to
 # unpack boot.img here. AK3's own tools are 32-bit and dead on this arm64 device;
