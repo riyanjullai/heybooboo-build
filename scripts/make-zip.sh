@@ -34,7 +34,34 @@ stage="$work/ak3"; mkdir -p "$stage"
 # AK3 upstream, trimmed to what a repack-only zip uses.
 curl -sfL "$AK3_URL" | tar -xz -C "$stage" --strip-components=1
 rm -rf "$stage/.github" "$stage/README.md" "$stage/modules" "$stage/patch" "$stage/ramdisk"
+# Include all compiled kernel modules
+MODULES_SRC=${MODULES_DIR:-}
 
+if [ -n "$MODULES_SRC" ]; then
+    [ -d "$MODULES_SRC" ] || {
+        echo "Modules directory not found: $MODULES_SRC" >&2
+        exit 1
+    }
+
+    mkdir -p "$stage/modules"
+
+    count=0
+    while IFS= read -r -d '' module; do
+        rel=${module#"$MODULES_SRC"/}
+        install -D -m 0644 "$module" "$stage/modules/$rel"
+        count=$((count + 1))
+    done < <(find -L "$MODULES_SRC" -type f -name '*.ko' -print0)
+
+    [ "$count" -gt 0 ] || {
+        echo "No .ko modules found!" >&2
+        exit 1
+    }
+
+    echo "Packaged $count kernel modules"
+else
+    echo "MODULES_DIR is empty!" >&2
+    exit 1
+fi
 # From the Magisk apk: arm64 busybox + magiskboot for the zip, x86_64 magiskboot to
 # unpack boot.img here. AK3's own tools are 32-bit and dead on this arm64 device;
 # anykernel.sh only ever runs busybox and magiskboot, so those are the two to replace.
