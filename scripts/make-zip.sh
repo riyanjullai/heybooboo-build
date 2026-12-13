@@ -33,7 +33,23 @@ stage="$work/ak3"; mkdir -p "$stage"
 
 # AK3 upstream, trimmed to what a repack-only zip uses.
 curl -sfL "$AK3_URL" | tar -xz -C "$stage" --strip-components=1
-rm -rf "$stage/.github" "$stage/README.md" "$stage/modules" "$stage/patch" "$stage/ramdisk"
+rm -rf "$stage/.github" "$stage/README.md" "$stage/patch" "$stage/ramdisk"
+# Find and copy all kernel modules directly into ZIP staging directory
+mkdir -p "$stage/modules"
+
+module_count=0
+while IFS= read -r -d '' module; do
+    rel="${module#gki/bazel-bin/}"
+    install -D -m 0644 "$module" "$stage/modules/$rel"
+    module_count=$((module_count + 1))
+done < <(find -L gki/bazel-bin -type f -name '*.ko' -print0)
+
+[ "$module_count" -gt 0 ] || {
+    echo "ERROR: No kernel modules found!" >&2
+    exit 1
+}
+
+echo "Included $module_count kernel modules"
 
 # From the Magisk apk: arm64 busybox + magiskboot for the zip, x86_64 magiskboot to
 # unpack boot.img here. AK3's own tools are 32-bit and dead on this arm64 device;
