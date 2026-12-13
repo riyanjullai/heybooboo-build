@@ -36,7 +36,11 @@ curl -sfL "$AK3_URL" | tar -xz -C "$stage" --strip-components=1
 rm -rf "$stage/.github" "$stage/README.md" "$stage/patch" "$stage/ramdisk"
 # Find and copy all kernel modules directly into ZIP staging directory
 mkdir -p "$stage/modules"
-
+MODULES_SRC=${MODULES_SRC:-gki/bazel-bin}
+[ -d "$MODULES_SRC" ] || {
+    echo "ERROR: Module source directory not found: $MODULES_SRC" >&2
+    exit 1
+}
 module_count=0
 while IFS= read -r -d '' module; do
     rel="${module#gki/bazel-bin/}"
