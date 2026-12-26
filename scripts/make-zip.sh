@@ -1,107 +1,75 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Build the flashable AnyKernel3 zip for the repack model. It ships the kernel
-# Image (pulled out of the build's boot.img) plus arm64 v31.0 magiskboot and
-# busybox; on device, anykernel.sh repacks the Image into the user's own boot and
-# keeps that boot's AVB footer. No signing, no vendor_kernel_boot - anykernel.sh
-# explains why. The dd/pre-signed path is make-zip-dd.sh + anykernel-dd.sh.
-#
-# Usage: make-zip.sh <boot.img> <output.zip>
-#   <boot.img>  the build's boot.img; only its kernel is used, the footer is dropped
-
-set -eu
+# Keep every built .ko as inert ZIP payload, outside AnyKernel3's modules/ namespace.
+set -euo pipefail
 BOOT=${1:?usage: make-zip.sh <boot.img> <out.zip>}
 OUT=${2:?}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 [ -f "$BOOT" ] || { echo "no such boot.img: $BOOT" >&2; exit 1; }
 BOOT=$(readlink -f "$BOOT")
-# Absolutising via cd looks harmless but fails open: if the directory is missing the
-# subshell yields nothing and OUT becomes /<basename>, which then tries to write to the
-# filesystem root. Check it first.
 outdir=$(dirname "$OUT")
 [ -d "$outdir" ] || { echo "no such output directory: $outdir" >&2; exit 1; }
 OUT=$(cd "$outdir" && pwd)/$(basename "$OUT")
-
 AK3_URL=https://github.com/osm0sis/AnyKernel3/archive/refs/heads/master.tar.gz
-# v31.0 is required: it is the magiskboot that syncs the AVB hash descriptor image
-# size on repack (v30.7 left it stale). The apk carries arm64 (for the zip) and
-# x86_64 (to unpack boot.img here).
 MAGISK_URL=https://github.com/topjohnwu/Magisk/releases/download/v31.0/Magisk-v31.0.apk
-
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 stage="$work/ak3"; mkdir -p "$stage"
-
-# AK3 upstream, trimmed to what a repack-only zip uses.
 curl -sfL "$AK3_URL" | tar -xz -C "$stage" --strip-components=1
 rm -rf "$stage/.github" "$stage/README.md" "$stage/patch" "$stage/ramdisk"
-# Find and copy all kernel modules directly into ZIP staging directory
-mkdir -p "$stage/modules"
+
+# Do not use AK3's special modules/ directory: its module handler may install/prune it.
 MODULES_SRC=${MODULES_SRC:-gki/bazel-bin}
-[ -d "$MODULES_SRC" ] || {
-    echo "ERROR: Module source directory not found: $MODULES_SRC" >&2
-    exit 1
-}
+[ -d "$MODULES_SRC" ] || { echo "ERROR: Module source directory not found: $MODULES_SRC" >&2; exit 1; }
+MODULES_SRC=$(cd "$MODULES_SRC" && pwd)
+mkdir -p "$stage/payload/modules"
+: > "$stage/payload/modules.sha256"
 module_count=0
 while IFS= read -r -d '' module; do
-    rel="${module#gki/bazel-bin/}"
-    install -D -m 0644 "$module" "$stage/modules/$rel"
+    rel=${module#"$MODULES_SRC"/}
+    install -D -m 0644 "$module" "$stage/payload/modules/$rel"
+    (cd "$stage/payload/modules" && sha256sum "$rel") >> "$stage/payload/modules.sha256"
     module_count=$((module_count + 1))
-done < <(find -L gki/bazel-bin -type f -name '*.ko' -print0)
+done < <(find -L "$MODULES_SRC" -type f -name '*.ko' -print0)
+[ "$module_count" -gt 0 ] || { echo "ERROR: No kernel modules found!" >&2; exit 1; }
+for required in ath9k.ko ath9k_htc.ko ath9k_hw.ko ath9k_common.ko; do
+    found=$(find "$stage/payload/modules" -type f -name "$required" -print -quit)
+    [ -n "$found" ] || { echo "ERROR: required module $required was not built; refusing incomplete ZIP" >&2; exit 1; }
+done
+echo "Included $module_count modules; required ath9k modules verified."
+cat > "$stage/payload/README.txt" <<'EOF'
+All .ko files from the Kleaf build are preserved under payload/modules,
+with relative build-output paths. This is deliberately outside AnyKernel3's
+special modules/ directory, so AK3 will not install or prune these files.
+This ZIP repacks only the kernel Image; it does NOT load the .ko files.
+Check vermagic and dependencies against the running kernel before loading.
+See modules.sha256 for integrity checks.
+EOF
 
-[ "$module_count" -gt 0 ] || {
-    echo "ERROR: No kernel modules found!" >&2
-    exit 1
-}
-
-echo "Included $module_count kernel modules"
-
-# From the Magisk apk: arm64 busybox + magiskboot for the zip, x86_64 magiskboot to
-# unpack boot.img here. AK3's own tools are 32-bit and dead on this arm64 device;
-# anykernel.sh only ever runs busybox and magiskboot, so those are the two to replace.
 apk=${MAGISK_APK:-$work/magisk.apk}
 [ -f "$apk" ] || curl -sfL "$MAGISK_URL" -o "$apk"
-unzip -o -q "$apk" \
-	'lib/arm64-v8a/libbusybox.so' \
-	'lib/arm64-v8a/libmagiskboot.so' \
-	'lib/x86_64/libmagiskboot.so' -d "$work/mg"
-mv "$work/mg/lib/arm64-v8a/libbusybox.so"    "$stage/tools/busybox"
+unzip -o -q "$apk" 'lib/arm64-v8a/libbusybox.so' 'lib/arm64-v8a/libmagiskboot.so' 'lib/x86_64/libmagiskboot.so' -d "$work/mg"
+mv "$work/mg/lib/arm64-v8a/libbusybox.so" "$stage/tools/busybox"
 mv "$work/mg/lib/arm64-v8a/libmagiskboot.so" "$stage/tools/magiskboot"
 mbhost="$work/mg/lib/x86_64/libmagiskboot.so"
 chmod 755 "$stage/tools/busybox" "$stage/tools/magiskboot" "$mbhost"
-
 for pair in "busybox|$stage/tools/busybox" "magiskboot|$stage/tools/magiskboot"; do
-	n=${pair%%|*}; f=${pair#*|}
-	case "$(file -b "$f")" in
-		*"ELF 64-bit"*aarch64*) ;;
-		*) echo "$n is not arm64 - the zip would fail on device" >&2; exit 1 ;;
-	esac
+    n=${pair%%|*}; f=${pair#*|}
+    case "$(file -b "$f")" in *"ELF 64-bit"*aarch64*) ;; *) echo "$n is not arm64" >&2; exit 1;; esac
 done
-
-# Pull the raw kernel Image out of the build's boot.img. magiskboot decompresses it;
-# the on-device repack recompresses it to match the user's boot. boot.img unpacks
-# with rc 0, so a missing kernel file is the real failure signal.
 ( cd "$work" && "$mbhost" unpack "$BOOT" >/dev/null 2>&1 ) || true
 [ -f "$work/kernel" ] || { echo "no kernel extracted from $BOOT" >&2; exit 1; }
-case "$(file -b "$work/kernel")" in
-	*"ARM64 boot executable Image"*) ;;
-	*) echo "extracted kernel from $BOOT is not an arm64 Image" >&2; exit 1 ;;
-esac
+case "$(file -b "$work/kernel")" in *"ARM64 boot executable Image"*) ;; *) echo "extracted kernel is not arm64 Image" >&2; exit 1;; esac
 cp "$work/kernel" "$stage/Image"
-
-# Our repack flasher, with the shipped Image's checksum stamped in so a truncated
-# download aborts instead of repacking a partial kernel.
 cp "$HERE/anykernel/anykernel.sh" "$stage/anykernel.sh"
 isha=$(sha256sum "$stage/Image" | cut -d' ' -f1)
 sed -i "s/^IMAGESHA=.*/IMAGESHA=$isha;/" "$stage/anykernel.sh"
 grep -q "^IMAGESHA=$isha;" "$stage/anykernel.sh" || { echo "failed to stamp Image checksum" >&2; exit 1; }
-
 python3 - "$stage" "$OUT" <<'PY'
 import os, sys, zipfile
 root, out = sys.argv[1], sys.argv[2]
 files=[]
 for dp,_,fns in os.walk(root):
-    for fn in fns:
-        files.append(os.path.relpath(os.path.join(dp,fn), root))
+    for fn in fns: files.append(os.path.relpath(os.path.join(dp,fn), root))
 with zipfile.ZipFile(out,"w",zipfile.ZIP_DEFLATED,compresslevel=9) as z:
     for rel in sorted(files):
         full=os.path.join(root,rel)
