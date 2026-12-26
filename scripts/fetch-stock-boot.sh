@@ -2,7 +2,7 @@
 # Fetch a stock partition image straight out of Google's newest full OTA for a device,
 # without downloading the 3-4 GB zip.
 #
-#   fetch-stock-boot.sh <out.img> [partition] [device]     defaults: boot, yogi
+#   fetch-stock-boot.sh <out.img> [partition] [device]     defaults: boot, kodiak
 #
 # The release gate (verify-repack.sh) asserts that the repack preserves the stock boot's
 # KeyMint props, so it needs a stock boot to compare against. Fetching it per run keeps
@@ -18,7 +18,7 @@ set -euo pipefail
 
 OUTF=${1:?usage: fetch-stock-boot.sh <out.img> [partition] [device]}
 PART=${2:-boot}
-DEVICE=${3:-yogi}
+DEVICE=${3:-kodiak}
 
 OTA_PAGE='https://developers.google.com/android/ota'
 UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'
