@@ -30,7 +30,7 @@ export MAGISK_APK="$work/magisk.apk"
 
 if [ -z "$STOCK" ]; then
   STOCK="$work/stock-boot.img"
-  "$HERE/scripts/fetch-stock-boot.sh" "$STOCK" boot
+  "$HERE/scripts/fetch-stock-boot.sh" "$STOCK" boot "${STOCK_DEVICE:-kodiak}"
 fi
 
 spl_of() {
